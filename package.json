@@ -1,0 +1,11 @@
+{
+  "name": "woning-3d-card",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Home Assistant-card: 3D-plattegrond van je woning met bediening van je lampen",
+  "scripts": {
+    "build": "esbuild src/woning-3d-card.js --bundle --minify --format=iife --outfile=dist/woning-3d-card.js"
+  },
+  "dependencies": { "three": "^0.187.0" },
+  "devDependencies": { "esbuild": "^0.25.0" }
+}

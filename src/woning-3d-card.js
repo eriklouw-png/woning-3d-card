@@ -1,0 +1,328 @@
+/**
+ * card.js – Home Assistant-card `woning-3d-card`: toont het 3D-model (GLB uit de editor op genapp.nl/model)
+ * als plattegrond met een knop per gekoppelde lamp. Gebouwd tot public/assets/woning-3d-card.js (`npm run build`).
+ *
+ * Gebruik in Home Assistant: kopieer het bestand en het GLB naar /config/www, voeg de card toe als resource
+ * (type JavaScript-module, /local/woning-3d-card.js) en zet in een dashboard:
+ *
+ *   type: custom:woning-3d-card
+ *   model: /local/woning.glb
+ *
+ * Opties: modus (auto | dag | avond), schaduw (auto | true | false), verberg (namen van onderdelen die in
+ * het bovenaanzicht verdwijnen, standaard ["dak", "plafond"]), hoogte (pixels of CSS-waarde), achtergrond (hex).
+ *
+ * De lampen en hun `entity_id` staan in het GLB (userData.entity_id). De card gebruikt het `hass`-object van
+ * Home Assistant zelf: geen token, geen koppeling met genapp.nl.
+ */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+// Vorm van het lamp-icoon (Material Design Icons "lightbulb").
+const LAMP_ICOON = 'M12,2A7,7 0 0,0 5,9C5,11.38 6.19,13.47 8,14.74V17A1,1 0 0,0 9,18H15A1,1 0 0,0 16,17V14.74C17.81,13.47 19,11.38 19,9A7,7 0 0,0 12,2M9,21A1,1 0 0,0 10,22H14A1,1 0 0,0 15,21V20H9V21Z';
+
+const CSS = `
+:host { display: block; }
+ha-card { display: block; overflow: hidden; position: relative; }
+.vak { position: relative; width: 100%; }
+.canvas { position: absolute; inset: 0; }
+.canvas canvas { display: block; width: 100%; height: 100%; }
+.knoppen { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.lamp { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(40, 44, 52, .78); color: #9aa3b0; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); cursor: pointer; pointer-events: auto;
+  display: flex; align-items: center; justify-content: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.lamp svg { width: 20px; height: 20px; fill: currentColor; }
+.lamp.aan { background: #fff; color: #f5a400; box-shadow: 0 0 12px rgba(255, 200, 80, .9); }
+.lamp.onbekend { opacity: .45; }
+.lamp.weg { display: none; }
+.balk { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; }
+.balk button { min-width: 36px; height: 32px; border: 0; border-radius: 16px; padding: 0 10px; background: rgba(40, 44, 52, .72); color: #fff; font: 600 13px sans-serif; cursor: pointer; }
+.melding { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; color: #888; font: 14px sans-serif; pointer-events: none; }
+`;
+
+class Woning3DCard extends HTMLElement {
+    //MAKEN VAN DE CARD MET EEN SHADOW DOM (STIJL EN STRUCTUUR BLIJVEN BUITEN HOME ASSISTANT'S PAGINA)
+    constructor() {
+        super();
+        this.attachShadow({ mode: 'open' });
+        this._config = null;
+        this._hass = null;
+        this._lampen = [];
+        this._actief = false;
+        this._drie_d = false;
+        this._modus_keuze = null; // handmatig gekozen dag/avond (overschrijft 'auto')
+    }
+
+    //ONTVANGEN VAN DE CONFIGURATIE UIT HET DASHBOARD (YAML)
+    setConfig(config) {
+        if (!config || !config.model) throw new Error('Zet bij "model" het pad naar het GLB-bestand, bijvoorbeeld /local/woning.glb');
+        this._config = { modus: 'auto', schaduw: 'auto', verberg: ['dak', 'plafond'], hoogte: 420, ...config };
+        if (this.isConnected) this._start();
+    }
+
+    //ONTVANGEN VAN HET HASS-OBJECT (ELKE KEER ALS EEN STAND VERANDERT); WERKT LICHTEN EN KNOPPEN BIJ
+    set hass(hass) {
+        this._hass = hass;
+        if (this._actief) this._ververs_standen();
+    }
+
+    //GROOTTE VOOR DE LAYOUT VAN HOME ASSISTANT (IN RIJEN VAN 50 PIXELS)
+    getCardSize() { return 8; }
+
+    //STANDAARDCONFIGURATIE VOOR DE KAARTKEUZE IN HOME ASSISTANT
+    static getStubConfig() { return { model: '/local/woning.glb' }; }
+
+    //AANGEROEPEN ALS DE CARD IN DE PAGINA KOMT; DE 3D-OMGEVING WORDT DAN OPGEBOUWD
+    connectedCallback() { if (this._config) this._start(); }
+
+    //AANGEROEPEN ALS DE CARD UIT DE PAGINA GAAT; ALLES WORDT OPGERUIMD (WEBGL-CONTEXTEN ZIJN SCHAARS)
+    disconnectedCallback() { this._stop(); }
+
+    // ---- Opbouw ----
+
+    //OPBOUWEN VAN DE VAK-STRUCTUUR, DE 3D-OMGEVING EN HET LADEN VAN HET MODEL
+    async _start() {
+        this._stop();
+        const cfg = this._config;
+        const hoogte = typeof cfg.hoogte === 'number' ? cfg.hoogte + 'px' : String(cfg.hoogte);
+        this.shadowRoot.innerHTML = `<style>${CSS}</style>
+            <ha-card><div class="vak" style="height:${hoogte}">
+                <div class="canvas"></div><div class="knoppen"></div>
+                <div class="melding">Model laden…</div>
+                <div class="balk"><button data-actie="beeld" title="Wissel tussen plattegrond en 3D">3D</button><button data-actie="modus" title="Dag of avond">☾</button></div>
+            </div></ha-card>`;
+        this._el = {
+            vak: this.shadowRoot.querySelector('.vak'), canvas: this.shadowRoot.querySelector('.canvas'),
+            knoppen: this.shadowRoot.querySelector('.knoppen'), melding: this.shadowRoot.querySelector('.melding'),
+        };
+        this.shadowRoot.querySelector('.balk').addEventListener('click', (e) => {
+            const actie = e.target.closest('button')?.dataset.actie;
+            if (actie === 'beeld') this._zet_beeld(!this._drie_d);
+            if (actie === 'modus') { this._modus_keuze = this._avond ? 'dag' : 'avond'; this._pas_modus_toe(); }
+        });
+        this._actief = true;
+
+        // Touchscreens en smalle vensters: lichter renderen (geen schaduw, lagere resolutie).
+        const mobiel = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 700;
+        this._schaduw = cfg.schaduw === 'auto' ? !mobiel : !!cfg.schaduw;
+        const renderer = new THREE.WebGLRenderer({ antialias: !mobiel, powerPreference: 'default' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobiel ? 1.5 : 2));
+        renderer.shadowMap.enabled = this._schaduw;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        this._el.canvas.appendChild(renderer.domElement);
+        this._renderer = renderer;
+
+        this._scene = new THREE.Scene();
+        this._hemi = new THREE.HemisphereLight(0xffffff, 0x8a8f98, 1.1);
+        this._zon = new THREE.DirectionalLight(0xffffff, 1.6);
+        this._zon.position.set(8, 14, 6);
+        this._scene.add(this._hemi, this._zon);
+        this._cam_top = new THREE.OrthographicCamera(-5, 5, 5, -5, 0.1, 400);
+        this._cam_3d = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+        this._orbit = new OrbitControls(this._cam_3d, renderer.domElement);
+        this._orbit.enabled = false;
+        this._orbit.addEventListener('change', () => this._vraag_teken());
+
+        this._waarnemer = new ResizeObserver(() => this._pas_formaat_aan());
+        this._waarnemer.observe(this._el.vak);
+        this._zet_beeld(false);
+        this._pas_modus_toe();
+        await this._laad_model(cfg.model);
+    }
+
+    //OPRUIMEN VAN RENDERER, WAARNEMER EN GEPLANDE TEKENOPDRACHT
+    _stop() {
+        this._actief = false;
+        if (this._raf) cancelAnimationFrame(this._raf);
+        this._raf = 0;
+        this._waarnemer?.disconnect();
+        this._orbit?.dispose();
+        if (this._renderer) { this._renderer.dispose(); this._renderer.forceContextLoss(); this._renderer.domElement.remove(); }
+        this._renderer = null; this._scene = null; this._model = null; this._lampen = [];
+    }
+
+    //LADEN VAN HET GLB-BESTAND, LAMPEN EN SCHADUW INSTELLEN, ONDERDELEN VERBERGEN EN DE CAMERA OP HET MODEL RICHTEN
+    async _laad_model(url) {
+        try {
+            const gltf = await new GLTFLoader().loadAsync(url);
+            if (!this._actief) return;
+            const bron = gltf.scene.getObjectByName('woning') ?? gltf.scene;
+            const verberg = (this._config.verberg ?? []).map((v) => String(v).toLowerCase());
+            bron.children.forEach((kind) => { if (verberg.some((v) => kind.name.toLowerCase().includes(v))) kind.visible = false; });
+            bron.traverse((c) => { if (c.isMesh) { c.castShadow = this._schaduw; c.receiveShadow = this._schaduw; } });
+            this._scene.add(gltf.scene);
+            this._model = bron;
+            this._maak_lampen(gltf.scene);
+            this._pas_cameras_aan();
+            this._el.melding.remove();
+            this._ververs_standen();
+            this._vraag_teken();
+        } catch (fout) {
+            console.error('woning-3d-card:', fout);
+            if (this._el?.melding) this._el.melding.textContent = 'Model laden mislukt: ' + (fout?.message ?? fout) + ' (' + url + ')';
+        }
+    }
+
+    //MAKEN VAN KNOPPEN EN GLOW VOOR ELKE LAMP MET EEN ENTITY_ID; LAMPEN ZONDER KOPPELING BLIJVEN GEWOON AAN
+    _maak_lampen(wortel) {
+        const lampen = [];
+        wortel.traverse((c) => { if (c.isLight) lampen.push(c); });
+        this._lampen = lampen.filter((l) => l.userData.entity_id).map((l) => {
+            const eid = String(l.userData.entity_id);
+            const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow_textuur(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.7 }));
+            glow.scale.setScalar(0.6 + Math.sqrt(l.intensity) * 0.12);
+            l.add(glow);
+            this._stel_schaduw_in(l);
+            const knop = document.createElement('button');
+            knop.className = 'lamp onbekend';
+            knop.innerHTML = `<svg viewBox="0 0 24 24"><path d="${LAMP_ICOON}"/></svg>`;
+            this._koppel_knop(knop, eid);
+            this._el.knoppen.appendChild(knop);
+            return { licht: l, eid, knop, glow, basis: l.intensity, kleur: l.color.clone(), wereld: l.getWorldPosition(new THREE.Vector3()) };
+        });
+        lampen.filter((l) => !l.userData.entity_id).forEach((l) => this._stel_schaduw_in(l));
+    }
+
+    //SCHADUW VAN EEN LAMP AAN OF UIT, MET INSTELLINGEN DIE SCHADUWSPIKKELS (ACNE) VOORKOMEN
+    _stel_schaduw_in(l) {
+        l.castShadow = this._schaduw && !!l.userData.schaduw;
+        l.shadow.mapSize.set(1024, 1024); l.shadow.bias = -0.0005; l.shadow.normalBias = 0.03;
+    }
+
+    //KORT TIKKEN SCHAKELT DE LAMP, LANG INDRUKKEN (OF RECHTERMUISKNOP) OPENT HOME ASSISTANT'S EIGEN VENSTER MET DIMMER EN KLEUR
+    _koppel_knop(knop, eid) {
+        let timer = null; let lang = false;
+        const meer_info = () => this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: eid } }));
+        knop.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return; 
+            lang = false; timer = setTimeout(() => { lang = true; meer_info(); }, 500); });
+        const klaar = () => { clearTimeout(timer); };
+        knop.addEventListener('pointerleave', klaar);
+        knop.addEventListener('pointercancel', klaar);
+        knop.addEventListener('pointerup', (e) => {
+            if (e.button !== 0) return;
+            clearTimeout(timer);
+            if (!lang && this._hass) this._hass.callService('light', 'toggle', { entity_id: eid });
+        });
+        knop.addEventListener('contextmenu', (e) => { e.preventDefault(); clearTimeout(timer); meer_info(); });
+    }
+
+    // ---- Standen, modus en camera ----
+
+    //LICHT, GLOW EN KNOP VAN ELKE LAMP BIJWERKEN NAAR DE STAND IN HOME ASSISTANT (AAN/UIT, HELDERHEID, KLEUR)
+    _ververs_standen() {
+        if (!this._hass) return;
+        this._lampen.forEach((l) => {
+            const st = this._hass.states[l.eid];
+            const aan = st?.state === 'on';
+            const helderheid = aan ? (st.attributes?.brightness ?? 255) / 255 : 0;
+            l.licht.intensity = l.basis * helderheid;
+            const rgb = st?.attributes?.rgb_color;
+            if (aan && Array.isArray(rgb)) l.licht.color.setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace); else l.licht.color.copy(l.kleur);
+            l.glow.material.color.copy(l.licht.color);
+            l.glow.material.opacity = 0.75 * helderheid;
+            l.knop.className = 'lamp ' + (aan ? 'aan' : (!st || st.state === 'unavailable' || st.state === 'unknown' ? 'onbekend' : ''));
+            l.knop.title = (st?.attributes?.friendly_name ?? l.eid) + ': ' + (st?.state ?? 'niet gevonden');
+        });
+        this._pas_modus_toe();
+        this._vraag_teken();
+    }
+
+    //DAG OF AVOND ZETTEN: 'auto' VOLGT DE ZON (sun.sun), TENZIJ DE GEBRUIKER HANDMATIG KIEST
+    _pas_modus_toe() {
+        if (!this._scene) return;
+        const keuze = this._modus_keuze ?? this._config.modus;
+        const zon = this._hass?.states?.['sun.sun']?.state;
+        this._avond = keuze === 'avond' || (keuze === 'auto' && zon === 'below_horizon');
+        this._hemi.intensity = this._avond ? 0.12 : 1.1;
+        this._zon.visible = !this._avond;
+        const achtergrond = this._config.achtergrond ?? (this._avond ? '#14171d' : '#e9edf2');
+        this._scene.background = new THREE.Color(achtergrond);
+        const knop = this.shadowRoot.querySelector('[data-actie="modus"]');
+        if (knop) knop.textContent = this._avond ? '☀' : '☾';
+        this._vraag_teken();
+    }
+
+    //WISSELEN TUSSEN PLATTEGROND (VAN BOVEN, PAGINA BLIJFT SCROLLEN) EN 3D (DRAAIEN MET VINGER OF MUIS)
+    _zet_beeld(drie_d) {
+        this._drie_d = drie_d;
+        this._orbit.enabled = drie_d;
+        this._renderer.domElement.style.touchAction = drie_d ? 'none' : 'pan-y';
+        const knop = this.shadowRoot.querySelector('[data-actie="beeld"]');
+        if (knop) knop.textContent = drie_d ? '2D' : '3D';
+        this._vraag_teken();
+    }
+
+    //CAMERA'S RICHTEN OP HET ZICHTBARE DEEL VAN HET MODEL (ZONDER VERBORGEN ONDERDELEN ZOALS HET DAK)
+    _pas_cameras_aan() {
+        if (!this._model) return;
+        const box = new THREE.Box3();
+        this._model.children.forEach((kind) => { if (kind.visible && !kind.isLight) box.expandByObject(kind); });
+        if (box.isEmpty()) box.set(new THREE.Vector3(-3, 0, -3), new THREE.Vector3(3, 2, 3));
+        const midden = box.getCenter(new THREE.Vector3());
+        const maat = box.getSize(new THREE.Vector3());
+        const b = this._el.vak.clientWidth || 1; const h = this._el.vak.clientHeight || 1;
+        const aspect = b / h;
+        // Bovenaanzicht: noord boven (-Z), het hele model in beeld met een kleine marge.
+        const halve_h = Math.max(maat.z / 2, maat.x / 2 / aspect) * 1.1 + 0.2;
+        Object.assign(this._cam_top, { left: -halve_h * aspect, right: halve_h * aspect, top: halve_h, bottom: -halve_h });
+        this._cam_top.up.set(0, 0, -1);
+        this._cam_top.position.set(midden.x, box.max.y + 40, midden.z);
+        this._cam_top.lookAt(midden);
+        this._cam_top.updateProjectionMatrix();
+        this._cam_3d.aspect = aspect;
+        const afstand = Math.max(maat.length(), 2) * 1.2;
+        this._cam_3d.position.copy(midden).add(new THREE.Vector3(0.7, 0.8, 0.9).normalize().multiplyScalar(afstand));
+        this._cam_3d.updateProjectionMatrix();
+        this._orbit.target.copy(midden);
+        this._orbit.update();
+    }
+
+    //RENDERER EN CAMERA'S AANPASSEN AAN HET FORMAAT VAN DE CARD
+    _pas_formaat_aan() {
+        if (!this._renderer) return;
+        const b = this._el.vak.clientWidth; const h = this._el.vak.clientHeight;
+        if (!b || !h) return;
+        this._renderer.setSize(b, h);
+        this._pas_cameras_aan();
+        this._vraag_teken();
+    }
+
+    //TEKENEN PLANNEN (HOOGUIT ÉÉN KEER PER BEELD, EN ALLEEN ALS ER IETS VERANDERD IS: SPAART ACCU OP TELEFOON EN TABLET)
+    _vraag_teken() {
+        if (this._raf || !this._renderer) return;
+        this._raf = requestAnimationFrame(() => { this._raf = 0; this._teken(); });
+    }
+
+    //DAADWERKELIJK TEKENEN VAN DE SCENE EN DE KNOPPEN OP HUN SCHERMPOSITIE PLAATSEN
+    _teken() {
+        if (!this._renderer || !this._scene) return;
+        const cam = this._drie_d ? this._cam_3d : this._cam_top;
+        this._renderer.render(this._scene, cam);
+        const b = this._el.vak.clientWidth; const h = this._el.vak.clientHeight;
+        const v = new THREE.Vector3();
+        this._lampen.forEach((l) => {
+            v.copy(l.wereld).project(cam);
+            const zichtbaar = v.z > -1 && v.z < 1;
+            l.knop.classList.toggle('weg', !zichtbaar);
+            l.knop.style.left = ((v.x * 0.5 + 0.5) * b) + 'px';
+            l.knop.style.top = ((-v.y * 0.5 + 0.5) * h) + 'px';
+        });
+    }
+}
+
+//ZACHTE, RONDE GLOEDTEXTUUR VOOR HET GLOW-EFFECT (EENMAAL GEMAAKT, DAARNA HERGEBRUIKT)
+let _gloed = null;
+function glow_textuur() {
+    if (_gloed) return _gloed;
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const x = c.getContext('2d'); const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.2, 'rgba(255,255,255,0.45)'); g.addColorStop(0.55, 'rgba(255,255,255,0.1)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+    _gloed = new THREE.CanvasTexture(c);
+    return _gloed;
+}
+
+if (!customElements.get('woning-3d-card')) customElements.define('woning-3d-card', Woning3DCard);
+window.customCards = window.customCards || [];
+window.customCards.push({ type: 'woning-3d-card', name: 'Woning 3D', description: 'Plattegrond in 3D met bediening van je lampen (model uit genapp.nl/model).' });
