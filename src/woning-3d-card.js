@@ -8,7 +8,8 @@
  *   type: custom:woning-3d-card
  *   model: /local/woning.glb
  *
- * Opties: modus (auto | dag | avond), schaduw (auto | true | false), verberg (namen van onderdelen die in
+ * Opties: stijl (aquarel | gewoon), lijnkleur_dag, lijnkleur_nacht, maan_richting (graden), maan_sterkte, hoek (kanteling plattegrond),
+ * modus (auto | dag | avond), schaduw (auto | true | false), verberg (namen van onderdelen die in
  * het bovenaanzicht verdwijnen, standaard ["dak", "plafond"]), hoogte (pixels of CSS-waarde), achtergrond (hex).
  *
  * De lampen en hun `entity_id` staan in het GLB (userData.entity_id). De card gebruikt het `hass`-object van
@@ -20,6 +21,79 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 // Vorm van het lamp-icoon (Material Design Icons "lightbulb").
 const LAMP_ICOON = 'M12,2A7,7 0 0,0 5,9C5,11.38 6.19,13.47 8,14.74V17A1,1 0 0,0 9,18H15A1,1 0 0,0 16,17V14.74C17.81,13.47 19,11.38 19,9A7,7 0 0,0 12,2M9,21A1,1 0 0,0 10,22H14A1,1 0 0,0 15,21V20H9V21Z';
+
+//KLEINE VASTE WILLEKEURIGE REEKS (ZELFDE PATROON BIJ ELKE START)
+const maak_rng = (zaad) => { let s = zaad >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; };
+
+//GROENE AQUARELVLEKKEN ROND HET HUIS (CANVAS-TEXTURE OP EEN VLAK ONDER DE VLOER)
+function maak_tuin() {
+    const c = document.createElement('canvas'); c.width = c.height = 1024;
+    const ctx = c.getContext('2d'); const rnd = maak_rng(7);
+    for (let i = 0; i < 160; i++) {
+        const a = rnd() * 6.283; const r = 120 + rnd() * 330;
+        const x = 512 + Math.cos(a) * r * (0.9 + rnd() * 0.2); const y = 512 + Math.sin(a) * r * (0.9 + rnd() * 0.2);
+        const g = ctx.createRadialGradient(x, y, 0, x, y, 60 + rnd() * 90);
+        const kleur = [`96,140,${70 + (rnd() * 40 | 0)}`, `70,120,${80 + (rnd() * 40 | 0)}`, `150,175,${90 + (rnd() * 30 | 0)}`][i % 3];
+        g.addColorStop(0, `rgba(${kleur},0.14)`); g.addColorStop(1, `rgba(${kleur},0)`);
+        ctx.fillStyle = g; ctx.fillRect(0, 0, 1024, 1024);
+    }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    const vlak = new THREE.Mesh(new THREE.PlaneGeometry(44, 44).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false }));
+    vlak.position.y = -0.04; vlak.renderOrder = -1;
+    return vlak;
+}
+
+//SHADER DIE DE SCENE (KLEUR + DIEPTE) OMZET IN EEN HANDGETEKENDE AQUAREL: LIJNEN OP DIEPTESPRONGEN, PIGMENT, PAPIERKORREL
+function maak_aquarel_materiaal(lijn_dag, lijn_nacht) {
+    return new THREE.ShaderMaterial({
+        uniforms: { tKleur: { value: null }, tDiepte: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uNear: { value: 0.1 }, uFar: { value: 1000 }, uNacht: { value: 0 }, uLijnDag: { value: new THREE.Color(lijn_dag) }, uLijnNacht: { value: new THREE.Color(lijn_nacht) } },
+        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+        fragmentShader: `
+            uniform sampler2D tKleur; uniform sampler2D tDiepte; uniform vec2 uRes; uniform float uNear; uniform float uFar; uniform float uNacht; uniform vec3 uLijnDag; uniform vec3 uLijnNacht;
+            varying vec2 vUv;
+            float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+            float ruis(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+                return mix(mix(h(i), h(i + vec2(1.0, 0.0)), f.x), mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), f.x), f.y); }
+            float fbm(vec2 p) { return 0.5 * ruis(p) + 0.25 * ruis(p * 2.03) + 0.125 * ruis(p * 4.1) + 0.0625 * ruis(p * 8.3); }
+            float lin(vec2 uv) { float d = texture2D(tDiepte, uv).x; return (uNear * uFar) / (uFar - d * (uFar - uNear)); }
+            void main() {
+                vec2 px = gl_FragCoord.xy;
+                float schaal = uRes.y / 800.0;
+                vec2 wiebel = (vec2(fbm(px / (28.0 * schaal)), fbm(px / (28.0 * schaal) + 17.3)) - 0.5) * 3.2 * schaal / uRes;
+                vec2 uv = vUv + wiebel;
+                vec2 o = vec2(2.2 * schaal) / uRes;
+                float zc = lin(uv);
+                float lap = abs(lin(uv + vec2(o.x, 0.0)) + lin(uv - vec2(o.x, 0.0)) - 2.0 * zc) + abs(lin(uv + vec2(0.0, o.y)) + lin(uv - vec2(0.0, o.y)) - 2.0 * zc);
+                float rand = smoothstep(0.006, 0.02, lap / zc);
+                rand *= 0.75 + 0.25 * ruis(px / (6.0 * schaal));
+                vec3 c = texture2D(tKleur, uv).rgb;
+                float lum = dot(c, vec3(0.299, 0.587, 0.114));
+                c = mix(vec3(lum), c, 1.05);
+                c = mix(c, floor(c * 8.0 + 0.5) / 8.0, 0.3);
+                c *= 0.9 + 0.2 * fbm(px / (55.0 * schaal));
+                c *= vec3(1.02, 1.0, 0.95);
+                c *= 0.95 + 0.07 * ruis(px / (0.9 * schaal)) + 0.03 * ruis(px / (3.0 * schaal));
+                vec3 lijn = mix(uLijnDag, uLijnNacht, uNacht);
+                c = mix(c, lijn, clamp(rand, 0.0, 1.0) * 0.95);
+                gl_FragColor = vec4(c, 1.0);
+                #include <colorspace_fragment>
+            }`,
+        depthTest: false, depthWrite: false,
+    });
+}
+
+//ONZICHTBAAR MAAR LICHT-TEGENHOUDEND (PLAFOND): MESHES TEKENEN NIETS, WERPEN WEL SCHADUW (userData.plafond uit de editor)
+function pas_plafond_toe(wortel) {
+    wortel.traverse((o) => {
+        if (!o.userData.plafond) return;
+        o.traverse((m) => {
+            if (!m.isMesh) return;
+            m.material = Array.isArray(m.material) ? m.material.map((x) => x.clone()) : m.material.clone();
+            [].concat(m.material).forEach((mt) => { mt.colorWrite = false; mt.depthWrite = false; mt.shadowSide = THREE.DoubleSide; });
+            m.castShadow = true;
+        });
+    });
+}
 
 const CSS = `
 :host { display: block; }
@@ -56,7 +130,7 @@ class Woning3DCard extends HTMLElement {
     //ONTVANGEN VAN DE CONFIGURATIE UIT HET DASHBOARD (YAML)
     setConfig(config) {
         if (!config || !config.model) throw new Error('Zet bij "model" het pad naar het GLB-bestand, bijvoorbeeld /local/woning.glb');
-        this._config = { modus: 'auto', schaduw: 'auto', verberg: ['dak', 'plafond'], hoogte: 420, ...config };
+        this._config = { modus: 'auto', schaduw: 'auto', stijl: 'aquarel', verberg: ['dak', 'plafond'], hoogte: 420, hoek: 12, lijnkleur_dag: '#1a2133', lijnkleur_nacht: '#6b7488', maan_richting: 220, maan_sterkte: 1, ...config };
         if (this.isConnected) this._start();
     }
 
@@ -119,6 +193,21 @@ class Woning3DCard extends HTMLElement {
         this._zon.castShadow = this._schaduw;
         this._zon.shadow.mapSize.set(2048, 2048); this._zon.shadow.bias = -0.0005; this._zon.shadow.normalBias = 0.03;
         this._scene.add(this._hemi, this._zon, this._zon.target);
+        this._maan = new THREE.DirectionalLight(0x8fa9ff, Number(cfg.maan_sterkte));
+        this._maan.castShadow = this._schaduw;
+        this._maan.shadow.mapSize.set(2048, 2048); this._maan.shadow.bias = -0.0005; this._maan.shadow.normalBias = 0.03;
+        this._maan.visible = false;
+        this._scene.add(this._maan, this._maan.target);
+        this._aquarel = cfg.stijl !== 'gewoon';
+        this._tuin = maak_tuin(); this._tuin.visible = this._aquarel;
+        this._scene.add(this._tuin);
+        if (this._aquarel) {
+            this._aq_mat = maak_aquarel_materiaal(cfg.lijnkleur_dag, cfg.lijnkleur_nacht);
+            this._aq_scene = new THREE.Scene();
+            this._aq_scene.add(Object.assign(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this._aq_mat), { frustumCulled: false }));
+            this._aq_cam = new THREE.Camera();
+            this._mobiel = mobiel;
+        }
         this._cam_top = new THREE.PerspectiveCamera(30, 1, 0.1, 1000); // plattegrond: bijna van boven, licht gekanteld zodat muren en meubels diepte krijgen
         this._cam_3d = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
         this._orbit = new OrbitControls(this._cam_3d, renderer.domElement);
@@ -139,6 +228,7 @@ class Woning3DCard extends HTMLElement {
         this._raf = 0;
         this._waarnemer?.disconnect();
         this._orbit?.dispose();
+        this._rt?.dispose(); this._rt = null;
         if (this._renderer) { this._renderer.dispose(); this._renderer.forceContextLoss(); this._renderer.domElement.remove(); }
         this._renderer = null; this._scene = null; this._model = null; this._lampen = [];
     }
@@ -151,7 +241,8 @@ class Woning3DCard extends HTMLElement {
             const bron = gltf.scene.getObjectByName('woning') ?? gltf.scene;
             const verberg = (this._config.verberg ?? []).map((v) => String(v).toLowerCase());
             bron.children.forEach((kind) => { if (verberg.some((v) => kind.name.toLowerCase().includes(v))) kind.visible = false; });
-            bron.traverse((c) => { if (c.isMesh) { c.castShadow = this._schaduw; c.receiveShadow = this._schaduw; } });
+            bron.traverse((c) => { if (c.isMesh) { c.castShadow = this._schaduw; c.receiveShadow = this._schaduw; [].concat(c.material).forEach((m) => { if (m) m.shadowSide = THREE.DoubleSide; }); } });
+            pas_plafond_toe(bron);
             this._scene.add(gltf.scene);
             this._model = bron;
             this._maak_lampen(gltf.scene);
@@ -242,7 +333,11 @@ class Woning3DCard extends HTMLElement {
         this._avond = keuze === 'avond' || (keuze === 'auto' && zon === 'below_horizon');
         this._hemi.intensity = this._avond ? 0.12 : 0.6;
         this._zon.visible = !this._avond;
-        const achtergrond = this._config.achtergrond ?? (this._avond ? '#14171d' : '#e9edf2');
+        this._maan.visible = this._avond;
+        if (this._tuin) this._tuin.material.opacity = this._avond ? 0.1 : 1;
+        const papier = this._avond ? '#262431' : '#f4ecd8';
+        const gewoon = this._avond ? '#14171d' : '#e9edf2';
+        const achtergrond = this._config.achtergrond ?? (this._aquarel ? papier : gewoon);
         this._scene.background = new THREE.Color(achtergrond);
         const knop = this.shadowRoot.querySelector('[data-actie="modus"]');
         if (knop) knop.textContent = this._avond ? '☀' : '☾';
@@ -270,7 +365,7 @@ class Woning3DCard extends HTMLElement {
         const b = this._el.vak.clientWidth || 1; const h = this._el.vak.clientHeight || 1;
         const aspect = b / h;
         // Plattegrond: noord boven (-Z), bijna van boven maar `hoek` graden gekanteld (standaard 20) voor diepte; het hele model past met een kleine marge.
-        const hoek = THREE.MathUtils.degToRad(Number(this._config.hoek ?? 20));
+        const hoek = THREE.MathUtils.degToRad(Number(this._config.hoek ?? 12));
         const tan = Math.tan(THREE.MathUtils.degToRad(this._cam_top.fov / 2));
         this._cam_top.aspect = aspect;
         const afst_nodig = Math.max((maat.z * Math.cos(hoek) + maat.y * Math.sin(hoek)) / 2 / tan, maat.x / 2 / tan / aspect) * 1.12;
@@ -284,6 +379,12 @@ class Woning3DCard extends HTMLElement {
         this._zon.position.copy(midden).add(new THREE.Vector3(-0.5, 0.8, 0.6).normalize().multiplyScalar(r * 2 + 5));
         this._zon.target.position.copy(midden); this._zon.target.updateMatrixWorld();
         this._zon.shadow.camera.updateProjectionMatrix();
+        const az = THREE.MathUtils.degToRad(Number(this._config.maan_richting)); const el = THREE.MathUtils.degToRad(38);
+        Object.assign(this._maan.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 0.5, far: r * 6 + 20 });
+        this._maan.position.copy(midden).add(new THREE.Vector3(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)).multiplyScalar(r * 2 + 5));
+        this._maan.target.position.copy(midden); this._maan.target.updateMatrixWorld();
+        this._maan.shadow.camera.updateProjectionMatrix();
+        this._midden = midden;
         this._cam_3d.aspect = aspect;
         const afstand = Math.max(maat.length(), 2) * 1.2;
         this._cam_3d.position.copy(midden).add(new THREE.Vector3(0.7, 0.8, 0.9).normalize().multiplyScalar(afstand));
@@ -308,12 +409,34 @@ class Woning3DCard extends HTMLElement {
         this._raf = requestAnimationFrame(() => { this._raf = 0; this._teken(); });
     }
 
+    //SCENE NAAR EEN TEXTURE (MET DIEPTE) TEKENEN EN DAARNA VIA DE AQUAREL-SHADER OP HET SCHERM ZETTEN
+    _teken_aquarel(cam) {
+        const r = this._renderer;
+        const g = r.getDrawingBufferSize(new THREE.Vector2());
+        if (!this._rt || this._rt.width !== g.x || this._rt.height !== g.y) {
+            this._rt?.dispose();
+            this._rt = new THREE.WebGLRenderTarget(Math.max(1, g.x), Math.max(1, g.y), { samples: this._mobiel ? 0 : 4, depthTexture: new THREE.DepthTexture(Math.max(1, g.x), Math.max(1, g.y)) });
+            this._aq_mat.uniforms.uRes.value.set(g.x, g.y);
+            this._aq_mat.uniforms.tKleur.value = this._rt.texture; this._aq_mat.uniforms.tDiepte.value = this._rt.depthTexture;
+        }
+        // Meer diepteprecisie: nabij- en ver-vlak passend bij de afstand tot het model.
+        const doel = this._drie_d ? this._orbit.target : (this._midden ?? new THREE.Vector3());
+        const af = cam.position.distanceTo(doel);
+        const oud_near = cam.near; const oud_far = cam.far;
+        cam.near = Math.max(0.1, af * 0.05); cam.far = af * 8 + 60; cam.updateProjectionMatrix();
+        this._aq_mat.uniforms.uNear.value = cam.near; this._aq_mat.uniforms.uFar.value = cam.far;
+        this._aq_mat.uniforms.uNacht.value = this._avond ? 1 : 0;
+        r.setRenderTarget(this._rt); r.render(this._scene, cam); r.setRenderTarget(null);
+        r.render(this._aq_scene, this._aq_cam);
+        cam.near = oud_near; cam.far = oud_far; cam.updateProjectionMatrix();
+    }
+
     //DAADWERKELIJK TEKENEN VAN DE SCENE EN DE KNOPPEN OP HUN SCHERMPOSITIE PLAATSEN
     _teken() {
         if (!this._renderer || !this._scene) return;
         const cam = this._drie_d ? this._cam_3d : this._cam_top;
         try {
-            this._renderer.render(this._scene, cam);
+            if (this._aquarel) this._teken_aquarel(cam); else this._renderer.render(this._scene, cam);
         } catch (fout) {
             console.error('woning-3d-card: tekenen mislukt', fout);
             if (!this._fout_getoond) { this._fout_getoond = true; this.shadowRoot.querySelector('.vak')?.insertAdjacentHTML('beforeend', `<div class="melding">Tekenen mislukt: ${String(fout?.message ?? fout).slice(0, 160)}</div>`); }
