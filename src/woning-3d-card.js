@@ -181,6 +181,10 @@ class Woning3DCard extends HTMLElement {
             return { licht: l, eid, knop, glow, basis: l.intensity, kleur: l.color.clone(), wereld: l.getWorldPosition(new THREE.Vector3()) };
         });
         lampen.filter((l) => !l.userData.entity_id).forEach((l) => this._stel_schaduw_in(l));
+        // Elke schaduwlamp kost een texture-plek in de shader; boven het maximum van de grafische kaart verdwijnt het hele beeld.
+        // Houd daarom ruimte over voor materiaaltextures en laat de rest zonder schaduw.
+        const ruimte = Math.max(0, this._renderer.capabilities.maxTextures - 6);
+        lampen.filter((l) => l.castShadow).slice(ruimte).forEach((l) => { l.castShadow = false; });
     }
 
     //SCHADUW VAN EEN LAMP AAN OF UIT, MET INSTELLINGEN DIE SCHADUWSPIKKELS (ACNE) VOORKOMEN
@@ -298,7 +302,13 @@ class Woning3DCard extends HTMLElement {
     _teken() {
         if (!this._renderer || !this._scene) return;
         const cam = this._drie_d ? this._cam_3d : this._cam_top;
-        this._renderer.render(this._scene, cam);
+        try {
+            this._renderer.render(this._scene, cam);
+        } catch (fout) {
+            console.error('woning-3d-card: tekenen mislukt', fout);
+            if (!this._fout_getoond) { this._fout_getoond = true; this.shadowRoot.querySelector('.vak')?.insertAdjacentHTML('beforeend', `<div class="melding">Tekenen mislukt: ${String(fout?.message ?? fout).slice(0, 160)}</div>`); }
+            return;
+        }
         const b = this._el.vak.clientWidth; const h = this._el.vak.clientHeight;
         const v = new THREE.Vector3();
         this._lampen.forEach((l) => {
