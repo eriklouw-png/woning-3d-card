@@ -113,11 +113,13 @@ class Woning3DCard extends HTMLElement {
         this._renderer = renderer;
 
         this._scene = new THREE.Scene();
-        this._hemi = new THREE.HemisphereLight(0xffffff, 0x8a8f98, 1.1);
-        this._zon = new THREE.DirectionalLight(0xffffff, 1.6);
-        this._zon.position.set(8, 14, 6);
-        this._scene.add(this._hemi, this._zon);
-        this._cam_top = new THREE.OrthographicCamera(-5, 5, 5, -5, 0.1, 400);
+        this._hemi = new THREE.HemisphereLight(0xffffff, 0x8a8f98, 0.6);
+        this._zon = new THREE.DirectionalLight(0xffffff, 2.2);
+        this._zon.position.set(-7, 11, 8);
+        this._zon.castShadow = this._schaduw;
+        this._zon.shadow.mapSize.set(2048, 2048); this._zon.shadow.bias = -0.0005; this._zon.shadow.normalBias = 0.03;
+        this._scene.add(this._hemi, this._zon, this._zon.target);
+        this._cam_top = new THREE.PerspectiveCamera(30, 1, 0.1, 1000); // plattegrond: bijna van boven, licht gekanteld zodat muren en meubels diepte krijgen
         this._cam_3d = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
         this._orbit = new OrbitControls(this._cam_3d, renderer.domElement);
         this._orbit.enabled = false;
@@ -238,7 +240,7 @@ class Woning3DCard extends HTMLElement {
         const keuze = this._modus_keuze ?? this._config.modus;
         const zon = this._hass?.states?.['sun.sun']?.state;
         this._avond = keuze === 'avond' || (keuze === 'auto' && zon === 'below_horizon');
-        this._hemi.intensity = this._avond ? 0.12 : 1.1;
+        this._hemi.intensity = this._avond ? 0.12 : 0.6;
         this._zon.visible = !this._avond;
         const achtergrond = this._config.achtergrond ?? (this._avond ? '#14171d' : '#e9edf2');
         this._scene.background = new THREE.Color(achtergrond);
@@ -267,13 +269,21 @@ class Woning3DCard extends HTMLElement {
         const maat = box.getSize(new THREE.Vector3());
         const b = this._el.vak.clientWidth || 1; const h = this._el.vak.clientHeight || 1;
         const aspect = b / h;
-        // Bovenaanzicht: noord boven (-Z), het hele model in beeld met een kleine marge.
-        const halve_h = Math.max(maat.z / 2, maat.x / 2 / aspect) * 1.1 + 0.2;
-        Object.assign(this._cam_top, { left: -halve_h * aspect, right: halve_h * aspect, top: halve_h, bottom: -halve_h });
+        // Plattegrond: noord boven (-Z), bijna van boven maar `hoek` graden gekanteld (standaard 20) voor diepte; het hele model past met een kleine marge.
+        const hoek = THREE.MathUtils.degToRad(Number(this._config.hoek ?? 20));
+        const tan = Math.tan(THREE.MathUtils.degToRad(this._cam_top.fov / 2));
+        this._cam_top.aspect = aspect;
+        const afst_nodig = Math.max((maat.z * Math.cos(hoek) + maat.y * Math.sin(hoek)) / 2 / tan, maat.x / 2 / tan / aspect) * 1.12;
         this._cam_top.up.set(0, 0, -1);
-        this._cam_top.position.set(midden.x, box.max.y + 40, midden.z);
+        this._cam_top.position.set(midden.x, midden.y + Math.cos(hoek) * (afst_nodig + maat.y / 2), midden.z + Math.sin(hoek) * (afst_nodig + maat.y / 2));
         this._cam_top.lookAt(midden);
         this._cam_top.updateProjectionMatrix();
+        // Schaduwbereik van de zon op het model afstemmen.
+        const r = maat.length() / 2 + 1;
+        Object.assign(this._zon.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 0.5, far: r * 6 + 20 });
+        this._zon.position.copy(midden).add(new THREE.Vector3(-0.5, 0.8, 0.6).normalize().multiplyScalar(r * 2 + 5));
+        this._zon.target.position.copy(midden); this._zon.target.updateMatrixWorld();
+        this._zon.shadow.camera.updateProjectionMatrix();
         this._cam_3d.aspect = aspect;
         const afstand = Math.max(maat.length(), 2) * 1.2;
         this._cam_3d.position.copy(midden).add(new THREE.Vector3(0.7, 0.8, 0.9).normalize().multiplyScalar(afstand));

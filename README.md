@@ -25,6 +25,7 @@ Handmatig installeren kan ook: kopieer `dist/woning-3d-card.js` naar `/config/ww
 | `model` | verplicht | Pad naar het GLB, bijv. `/local/woning.glb`. Zet `?v=2` erachter na een nieuw model. |
 | `modus` | `auto` | `auto` volgt `sun.sun` (avond als de zon onder is), of `dag` / `avond`. De knop in de card overschrijft dit tijdelijk. |
 | `schaduw` | `auto` | `auto` = alleen op apparaten met muis/groot scherm; `true` / `false` forceert. Schaduw is zwaar op telefoons. |
+| `hoek` | `20` | Kanteling van de plattegrond in graden vanaf recht van boven. `0` = precies van boven (plat), `35` = meer schuin met zichtbare muren. |
 | `verberg` | `["dak", "plafond"]` | Onderdelen waarvan de naam dit bevat, verdwijnen (anders zie je alleen het dak). Leeg = niets verbergen. |
 | `hoogte` | `420` | Hoogte in pixels, of een CSS-waarde zoals `60vh`. |
 | `achtergrond` | dag `#e9edf2`, avond `#14171d` | Achtergrondkleur (hex). |
