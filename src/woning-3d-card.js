@@ -8,7 +8,7 @@
  *   type: custom:woning-3d-card
  *   model: /local/woning.glb
  *
- * Opties: stijl (aquarel | gewoon), lijnkleur_dag, lijnkleur_nacht, maan_richting (graden), maan_sterkte, hoek (kanteling plattegrond),
+ * Opties: punt (grootte van de lampstippen in pixels), stijl (aquarel | gewoon), lijnkleur_dag, lijnkleur_nacht, maan_richting (graden), maan_sterkte, hoek (kanteling plattegrond),
  * modus (auto | dag | avond), schaduw (auto | true | false), verberg (namen van onderdelen die in
  * het bovenaanzicht verdwijnen, standaard ["dak", "plafond"]), hoogte (pixels of CSS-waarde), achtergrond (hex).
  *
@@ -102,11 +102,11 @@ ha-card { display: block; overflow: hidden; position: relative; }
 .canvas { position: absolute; inset: 0; }
 .canvas canvas { display: block; width: 100%; height: 100%; }
 .knoppen { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.lamp { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; padding: 0; border: 0; border-radius: 50%;
-  background: rgba(40, 44, 52, .78); color: #9aa3b0; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); cursor: pointer; pointer-events: auto;
-  display: flex; align-items: center; justify-content: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-.lamp svg { width: 20px; height: 20px; fill: currentColor; }
-.lamp.aan { background: #fff; color: #f5a400; box-shadow: 0 0 12px rgba(255, 200, 80, .9); }
+.lamp { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.lamp::before { content: ''; position: absolute; left: 50%; top: 50%; width: var(--punt, 11px); height: var(--punt, 11px); margin: calc(var(--punt, 11px) / -2) 0 0 calc(var(--punt, 11px) / -2);
+  border-radius: 50%; background: #3a3f48; border: 1.5px solid rgba(255, 255, 255, .85); box-sizing: border-box; box-shadow: 0 0 3px rgba(0, 0, 0, .5); }
+.lamp.aan::before { background: #ffd54a; border-color: #fff; box-shadow: 0 0 8px 2px rgba(255, 200, 80, .95); }
 .lamp.onbekend { opacity: .45; }
 .lamp.weg { display: none; }
 .balk { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; }
@@ -130,7 +130,7 @@ class Woning3DCard extends HTMLElement {
     //ONTVANGEN VAN DE CONFIGURATIE UIT HET DASHBOARD (YAML)
     setConfig(config) {
         if (!config || !config.model) throw new Error('Zet bij "model" het pad naar het GLB-bestand, bijvoorbeeld /local/woning.glb');
-        this._config = { modus: 'auto', schaduw: 'auto', stijl: 'aquarel', verberg: ['dak', 'plafond'], hoogte: 420, hoek: 12, lijnkleur_dag: '#1a2133', lijnkleur_nacht: '#6b7488', maan_richting: 220, maan_sterkte: 1, ...config };
+        this._config = { modus: 'auto', schaduw: 'auto', stijl: 'aquarel', verberg: ['dak', 'plafond'], hoogte: 420, hoek: 12, punt: 11, lijnkleur_dag: '#1a2133', lijnkleur_nacht: '#6b7488', maan_richting: 220, maan_sterkte: 1, ...config };
         if (this.isConnected) this._start();
     }
 
@@ -160,7 +160,7 @@ class Woning3DCard extends HTMLElement {
         const cfg = this._config;
         const hoogte = typeof cfg.hoogte === 'number' ? cfg.hoogte + 'px' : String(cfg.hoogte);
         this.shadowRoot.innerHTML = `<style>${CSS}</style>
-            <ha-card><div class="vak" style="height:${hoogte}">
+            <ha-card><div class="vak" style="height:${hoogte}; --punt:${Number(cfg.punt ?? 11)}px">
                 <div class="canvas"></div><div class="knoppen"></div>
                 <div class="melding">Model laden…</div>
                 <div class="balk"><button data-actie="beeld" title="Wissel tussen plattegrond en 3D">3D</button><button data-actie="modus" title="Dag of avond">☾</button></div>
@@ -268,7 +268,6 @@ class Woning3DCard extends HTMLElement {
             this._stel_schaduw_in(l);
             const knop = document.createElement('button');
             knop.className = 'lamp onbekend';
-            knop.innerHTML = `<svg viewBox="0 0 24 24"><path d="${LAMP_ICOON}"/></svg>`;
             this._koppel_knop(knop, eid);
             this._el.knoppen.appendChild(knop);
             return { licht: l, eid, knop, glow, basis: l.intensity, kleur: l.color.clone(), wereld: l.getWorldPosition(new THREE.Vector3()) };
@@ -312,7 +311,7 @@ class Woning3DCard extends HTMLElement {
         this._lampen.forEach((l) => {
             const st = this._hass.states[l.eid];
             const aan = st?.state === 'on';
-            const helderheid = aan ? (st.attributes?.brightness ?? 255) / 255 : 0;
+            const helderheid = aan ? 1 : 0; // visueel altijd vol aan; de ingestelde dimstand van de echte lamp telt niet mee
             l.licht.intensity = l.basis * helderheid;
             const rgb = st?.attributes?.rgb_color;
             if (aan && Array.isArray(rgb)) l.licht.color.setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace); else l.licht.color.copy(l.kleur);

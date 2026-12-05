@@ -28,6 +28,7 @@ Handmatig installeren kan ook: kopieer `dist/woning-3d-card.js` naar `/config/ww
 | `stijl` | `aquarel` | `aquarel` = dezelfde tekenstijl als in de editor (lijnen, papier, tuin, maanlicht), `gewoon` = gewone 3D-weergave (lichter voor oude apparaten). |
 | `lijnkleur_dag` / `lijnkleur_nacht` | `#1a2133` / `#6b7488` | Kleur van de contourlijnen (alleen bij aquarel). |
 | `maan_richting` / `maan_sterkte` | `220` / `1` | Richting (graden) en sterkte van het maanlicht 's avonds; komt alleen via ramen en openingen binnen. |
+| `punt` | `11` | Grootte van de lampstippen in pixels. Het aanraakvlak blijft groter (26 px), dus bedienen blijft makkelijk. |
 | `hoek` | `12` | Kanteling van de plattegrond in graden vanaf recht van boven. `0` = precies van boven (plat), `35` = meer schuin met zichtbare muren. |
 | `verberg` | `["dak", "plafond"]` | Onderdelen waarvan de naam dit bevat, verdwijnen (anders zie je alleen het dak). Leeg = niets verbergen. |
 | `hoogte` | `420` | Hoogte in pixels, of een CSS-waarde zoals `60vh`. |
